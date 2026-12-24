@@ -14,7 +14,12 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.web.multipart.MultipartFile;
 
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 
 @Slf4j
@@ -23,8 +28,20 @@ public class MinioService {
   private static final long MAX_IMAGE_SIZE_BYTES = 5000000L;
   private static final Set<String> ALLOWED_CONTENT_TYPES = Set.of("image/png", "image/jpeg");
   private static final int URL_EXPIRY_HOURS = 2;
+  private static final Duration URL_CACHE_TTL = Duration.ofMinutes(90);
+  private static final String IMAGE_CACHE_CONTROL =
+      "private, max-age=" + URL_CACHE_TTL.toSeconds();
+  private static final int MAX_CACHE_SIZE = 10_000;
+
+  private record CachedUrl(String url, Instant expiresAt) {
+    boolean isValid(Instant now) {
+      return now.isBefore(expiresAt);
+    }
+  }
 
   private final MinioClient minioClient;
+  private final Clock clock;
+  private final ConcurrentHashMap<String, CachedUrl> urlCache = new ConcurrentHashMap<>();
   private volatile boolean bucketReady = false;
 
   @Value("${minio.bucket}")
@@ -39,11 +56,17 @@ public class MinioService {
         MinioClient.builder()
             .endpoint(minioUrl)
             .credentials(minioAccessKey, minioSecretKey)
-            .build());
+            .build(),
+        Clock.systemUTC());
   }
 
   MinioService(MinioClient minioClient) {
+    this(minioClient, Clock.systemUTC());
+  }
+
+  MinioService(MinioClient minioClient, Clock clock) {
     this.minioClient = minioClient;
+    this.clock = clock;
   }
 
   @PostConstruct
@@ -84,6 +107,7 @@ public class MinioService {
       ensureBucketExists();
       if (image == null || image.isEmpty()) {
         removeObject(objectName);
+        urlCache.remove(objectName);
         return;
       }
       validateImage(image, type);
@@ -94,6 +118,7 @@ public class MinioService {
               .contentType(image.getContentType())
               .stream(image.getInputStream(), image.getSize(), -1)
               .build());
+      urlCache.remove(objectName);
     } catch (FileTooBigException | FileTypeNotSupportedException e) {
       throw e;
     } catch (Exception e) {
@@ -105,7 +130,7 @@ public class MinioService {
   public String getImageUrl(ImageType type, String id) throws MinioException {
     try {
       ensureBucketExists();
-      return createPresignedUrl(type.objectName(id));
+      return getOrCreatePresignedUrl(type.objectName(id));
     } catch (Exception e) {
       throw new MinioException("Error getting " + type.name().toLowerCase() + " image");
     }
@@ -120,9 +145,10 @@ public class MinioService {
         minioClient.statObject(
             StatObjectArgs.builder().bucket(minioBucket).object(objectName).build());
       } catch (Exception e) {
+        urlCache.remove(objectName);
         return null;
       }
-      return createPresignedUrl(objectName);
+      return getOrCreatePresignedUrl(objectName);
     } catch (Exception e) {
       throw new MinioException("Error getting " + type.name().toLowerCase() + " image");
     }
@@ -130,12 +156,28 @@ public class MinioService {
 
   /** Best-effort removal that never fails the caller. */
   public void deleteImage(ImageType type, String id) {
+    String objectName = type.objectName(id);
+    urlCache.remove(objectName);
     try {
       ensureBucketExists();
-      removeObject(type.objectName(id));
+      removeObject(objectName);
     } catch (Exception e) {
       log.warn("Could not delete {} image for {}", type, id, e);
     }
+  }
+
+  private String getOrCreatePresignedUrl(String objectName) throws Exception {
+    Instant now = Instant.now(clock);
+    CachedUrl cached = urlCache.get(objectName);
+    if (cached != null && cached.isValid(now)) {
+      return cached.url();
+    }
+    String url = createPresignedUrl(objectName);
+    if (urlCache.size() >= MAX_CACHE_SIZE) {
+      urlCache.entrySet().removeIf(entry -> !entry.getValue().isValid(now));
+    }
+    urlCache.put(objectName, new CachedUrl(url, now.plus(URL_CACHE_TTL)));
+    return url;
   }
 
   private String createPresignedUrl(String objectName) throws Exception {
@@ -145,6 +187,7 @@ public class MinioService {
             .object(objectName)
             .method(Method.GET)
             .expiry(URL_EXPIRY_HOURS, TimeUnit.HOURS)
+            .extraQueryParams(Map.of("response-cache-control", IMAGE_CACHE_CONTROL))
             .build());
   }
 

@@ -20,6 +20,10 @@ import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import java.io.IOException;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -29,6 +33,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -113,6 +118,84 @@ class MinioServiceTest {
     verify(minioClient).getPresignedObjectUrl(captor.capture());
     assertEquals("apartment_" + id, captor.getValue().object());
     assertEquals(Method.GET, captor.getValue().method());
+    assertTrue(
+        captor
+            .getValue()
+            .extraQueryParams()
+            .get("response-cache-control")
+            .contains("private, max-age=5400"));
+  }
+
+  @Test
+  @DisplayName("Repeated image url lookups reuse the cached presigned url")
+  void When_GetImageUrlRepeated_ReusesCachedUrl() throws Exception {
+    String id = UUID.randomUUID().toString();
+    when(minioClient.getPresignedObjectUrl(any())).thenReturn("http://minio/signed-1");
+
+    String first = minioService.getImageUrl(ImageType.APARTMENT, id);
+    String second = minioService.getImageUrl(ImageType.APARTMENT, id);
+
+    assertEquals("http://minio/signed-1", first);
+    assertEquals("http://minio/signed-1", second);
+    verify(minioClient, times(1)).getPresignedObjectUrl(any());
+  }
+
+  @Test
+  @DisplayName("Cached presigned url refreshes after TTL expires")
+  void When_CachedUrlExpires_GeneratesNewUrl() throws Exception {
+    Instant base = Instant.parse("2026-01-01T10:00:00Z");
+    Instant[] currentTime = {base};
+    Clock mutableClock =
+        new Clock() {
+          @Override
+          public ZoneOffset getZone() {
+            return ZoneOffset.UTC;
+          }
+
+          @Override
+          public Clock withZone(java.time.ZoneId zone) {
+            return this;
+          }
+
+          @Override
+          public Instant instant() {
+            return currentTime[0];
+          }
+        };
+    MinioService serviceWithClock = new MinioService(minioClient, mutableClock);
+    ReflectionTestUtils.setField(serviceWithClock, "minioBucket", "test-bucket");
+
+    String id = UUID.randomUUID().toString();
+    when(minioClient.getPresignedObjectUrl(any()))
+        .thenReturn("http://minio/signed-1", "http://minio/signed-2");
+
+    assertEquals("http://minio/signed-1", serviceWithClock.getImageUrl(ImageType.APARTMENT, id));
+
+    currentTime[0] = base.plus(Duration.ofMinutes(89));
+    assertEquals("http://minio/signed-1", serviceWithClock.getImageUrl(ImageType.APARTMENT, id));
+
+    currentTime[0] = base.plus(Duration.ofMinutes(90));
+    assertEquals("http://minio/signed-2", serviceWithClock.getImageUrl(ImageType.APARTMENT, id));
+    verify(minioClient, times(2)).getPresignedObjectUrl(any());
+  }
+
+  @Test
+  @DisplayName("Updating or deleting an image invalidates the cached presigned url")
+  void When_UpdateOrDeleteImage_EvictsCachedUrl() throws Exception {
+    String id = UUID.randomUUID().toString();
+    MockMultipartFile image = new MockMultipartFile("image", "a.png", "image/png", new byte[10]);
+    when(minioClient.getPresignedObjectUrl(any()))
+        .thenReturn("http://minio/signed-1", "http://minio/signed-2", "http://minio/signed-3");
+
+    assertEquals("http://minio/signed-1", minioService.getImageUrl(ImageType.APARTMENT, id));
+
+    minioService.updateImage(ImageType.APARTMENT, id, image);
+    assertEquals("http://minio/signed-2", minioService.getImageUrl(ImageType.APARTMENT, id));
+
+    minioService.deleteImage(ImageType.APARTMENT, id);
+    assertEquals("http://minio/signed-3", minioService.getImageUrl(ImageType.APARTMENT, id));
+
+    verify(minioClient, times(3)).getPresignedObjectUrl(any());
   }
 
   @Test
