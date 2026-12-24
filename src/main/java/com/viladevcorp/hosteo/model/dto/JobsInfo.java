@@ -19,8 +19,8 @@ public class JobsInfo {
   private List<Job> unassignedJobs = new ArrayList<>();
 
   /**
-   * Events ending within 7 days (or still needing cleanup) with uncompleted assignments (mandatory
-   * or extra), ordered by endDate ascending.
+   * Finished events (whose assignments can still be completed) with uncompleted assignments
+   * (mandatory or extra), ordered by endDate ascending.
    */
   private List<Job> uncompletedJobs = new ArrayList<>();
 }

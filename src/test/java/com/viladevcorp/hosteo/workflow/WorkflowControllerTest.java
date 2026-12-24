@@ -81,7 +81,10 @@ class WorkflowControllerTest extends BaseControllerTest {
 
       Apartment apartment =
           apartmentRepository.save(
-              Apartment.builder().name("Test Scheduler Apartment").state(ApartmentState.USED).build());
+              Apartment.builder()
+                  .name("Test Scheduler Apartment")
+                  .state(ApartmentState.USED)
+                  .build());
 
       taskRepository.save(
           Task.builder()
@@ -151,21 +154,18 @@ class WorkflowControllerTest extends BaseControllerTest {
   class Jobs {
 
     @Test
-    void When_GetJobs_ReturnUnassignedAndUncompletedGroupsOrderedByEndDateAsc()
-        throws Exception {
+    void When_GetJobs_ReturnUnassignedAndUncompletedGroupsOrderedByEndDateAsc() throws Exception {
       TestUtils.injectUserSession(ACTIVE_USER_USERNAME_1, userRepository);
       Instant now = Instant.parse(NOW);
 
       // Seeded fixtures from resetAssignments() already cover:
       //   - apt1 / ev1 (FINISHED, all tasks FINISHED) -> excluded from both groups
       //   - apt2 / ev2 (IN_PROGRESS, ending 2025-12-05, mandatory task assigned, 3 PENDING
-      //     assignments, nextEvent = ev4) -> uncompleted only
+      //     assignments) -> excluded from uncompleted because event is not finished yet
       //   - ev3, ev4, ev5 (PENDING in Jan/Feb 2026) -> beyond 7-day window
       // Reuse apt3 (no seeded tasks/events) and wk1 to add only the remaining edge cases.
       Apartment apartment = testSetupHelper.getTestApartments().get(2);
       Worker worker = testSetupHelper.getTestWorkers().get(0);
-      Event seededInProgressEvent = testSetupHelper.getTestEvents().get(1);
-      Event seededNextEventForApt2 = testSetupHelper.getTestEvents().get(3);
 
       Task mandatoryTask1 =
           taskRepository.save(
@@ -244,7 +244,9 @@ class WorkflowControllerTest extends BaseControllerTest {
               .state(AssignmentState.PENDING)
               .build());
 
-      // Upcoming PENDING event ending in 3 days (within 7 days) — no assignments yet -> unassigned only.
+      // Upcoming PENDING event ending in 3 days (within 7 days) — has one PENDING assignment and
+      // one unassigned mandatory task -> unassigned only (not uncompleted because event is not
+      // finished yet).
       Event upcomingWithin7Days =
           eventRepository.save(
               Event.builder()
@@ -255,6 +257,16 @@ class WorkflowControllerTest extends BaseControllerTest {
                   .state(EventState.PENDING)
                   .type(EventType.BOOKING)
                   .build());
+
+      assignmentRepository.save(
+          Assignment.builder()
+              .event(upcomingWithin7Days)
+              .task(mandatoryTask1)
+              .worker(worker)
+              .startDate(now.plusSeconds(4 * 24 * 3600))
+              .endDate(now.plusSeconds(4 * 24 * 3600 + 3600))
+              .state(AssignmentState.PENDING)
+              .build());
 
       // Event ending in 10 days (beyond 7-day window) — should be excluded, but used as nextEvent.
       Event beyond7Days =
@@ -282,7 +294,8 @@ class WorkflowControllerTest extends BaseControllerTest {
       JobsInfo jobsInfo = result.getData();
       assertNotNull(jobsInfo);
 
-      // Unassigned group: lastFinishedEvent first (2025-12-02), then upcomingWithin7Days (2025-12-07).
+      // Unassigned group: lastFinishedEvent first (2025-12-02), then upcomingWithin7Days
+      // (2025-12-07).
       List<Job> unassigned = jobsInfo.getUnassignedJobs();
       assertEquals(2, unassigned.size());
       assertEquals(lastFinishedEvent.getId(), unassigned.get(0).getEvent().getId());
@@ -294,20 +307,21 @@ class WorkflowControllerTest extends BaseControllerTest {
       assertEquals(upcomingWithin7Days.getId(), unassigned.get(0).getNextEvent().getId());
 
       assertEquals(upcomingWithin7Days.getId(), unassigned.get(1).getEvent().getId());
-      assertEquals(2, unassigned.get(1).getEvent().getMandatoryUnassignedTasks().size());
+      assertEquals(1, unassigned.get(1).getEvent().getMandatoryUnassignedTasks().size());
+      assertEquals(
+          mandatoryTask2.getId(),
+          unassigned.get(1).getEvent().getMandatoryUnassignedTasks().get(0).getId());
       assertNotNull(unassigned.get(1).getNextEvent());
       assertEquals(beyond7Days.getId(), unassigned.get(1).getNextEvent().getId());
 
-      // Uncompleted group: lastFinishedEvent (2025-12-02), then seeded ev2 (2025-12-05).
+      // Uncompleted group: only lastFinishedEvent (2025-12-02). Seeded IN_PROGRESS ev2 and
+      // PENDING upcomingWithin7Days are excluded because their events are not finished yet.
       List<Job> uncompleted = jobsInfo.getUncompletedJobs();
-      assertEquals(2, uncompleted.size());
+      assertEquals(1, uncompleted.size());
       assertEquals(lastFinishedEvent.getId(), uncompleted.get(0).getEvent().getId());
       assertEquals(2, uncompleted.get(0).getEvent().getUncompletedAssignments().size());
-
-      assertEquals(seededInProgressEvent.getId(), uncompleted.get(1).getEvent().getId());
-      assertEquals(3, uncompleted.get(1).getEvent().getUncompletedAssignments().size());
-      assertNotNull(uncompleted.get(1).getNextEvent());
-      assertEquals(seededNextEventForApt2.getId(), uncompleted.get(1).getNextEvent().getId());
+      assertNotNull(uncompleted.get(0).getNextEvent());
+      assertEquals(upcomingWithin7Days.getId(), uncompleted.get(0).getNextEvent().getId());
     }
   }
 
@@ -316,8 +330,7 @@ class WorkflowControllerTest extends BaseControllerTest {
   class SchedulerAssignments {
 
     @Test
-    void When_GetSchedulerAssignments_GroupedByWorkerOrderedByNameAndStartDate()
-        throws Exception {
+    void When_GetSchedulerAssignments_GroupedByWorkerOrderedByNameAndStartDate() throws Exception {
       TestUtils.injectUserSession(ACTIVE_USER_USERNAME_1, userRepository);
 
       // resetAssignments() creates, for the test user:

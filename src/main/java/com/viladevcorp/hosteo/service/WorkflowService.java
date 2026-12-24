@@ -263,13 +263,14 @@ public class WorkflowService {
    *
    * <ul>
    *   <li>{@code unassignedJobs}: events that have mandatory tasks still unassigned.
-   *   <li>{@code uncompletedJobs}: events that have assigned tasks (mandatory or extra) not yet
-   *       completed.
+   *   <li>{@code uncompletedJobs}: finished events that have assigned tasks (mandatory or extra)
+   *       not yet completed.
    * </ul>
    *
    * <p>Finished events that have already been superseded by a newer finished or in-progress event
-   * are excluded because their assignments are immutable. Both lists are ordered by event endDate
-   * ascending.
+   * are excluded because their assignments are immutable. Non-finished events are excluded from
+   * {@code uncompletedJobs} because assignments cannot be completed until their event is finished.
+   * Both lists are ordered by event endDate ascending.
    */
   public JobsInfo getJobs() {
     List<Job> unassignedJobs = new ArrayList<>();
@@ -289,7 +290,8 @@ public class WorkflowService {
     for (Event event : candidateEvents) {
       UUID apartmentId = event.getApartment().getId();
 
-      // Skip the finished events if they are not the last one (we also skip the last one if there
+      // Skip the finished events if they are not the last one (we also skip the last
+      // one if there
       // is a in progress event, as we cannot modify it)
       if (event.getState().isFinished()) {
         Optional<UUID> lastFinishedId =
@@ -313,7 +315,9 @@ public class WorkflowService {
           processEventForScheduler(event, mandatoryTasksByApartment, eventMap);
 
       boolean hasUnassigned = !eventDto.getMandatoryUnassignedTasks().isEmpty();
-      boolean hasUncompleted = hasUnfinishedTasks(eventDto);
+      // If the event is not completed, we dont count the uncompleted (we cannot
+      // complete them)
+      boolean hasUncompleted = event.getState().isFinished() && hasUnfinishedTasks(eventDto);
 
       if (!hasUnassigned && !hasUncompleted) {
         continue;
