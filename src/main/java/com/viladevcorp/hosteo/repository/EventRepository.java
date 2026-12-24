@@ -137,6 +137,16 @@ public interface EventRepository extends EntityRepository<Event> {
   Optional<Event> findFirstByCreatedByUsernameAndApartmentIdAndStateOrderByStartDateAsc(
       String username, UUID apartmentId, EventState state);
 
+  @EntityGraph(attributePaths = {"assignments"})
+  @Query(
+      "SELECT b FROM Event b "
+          + "WHERE b.createdBy.username = :username "
+          + "AND b.apartment.visible = true "
+          + "AND b.endDate <= :endDate "
+          + "ORDER BY b.endDate ASC")
+  List<Event> findNonFrozenEventsEndingBefore(
+      @Param("username") String username, @Param("endDate") Instant endDate);
+
   @Query(
       "SELECT CASE WHEN COUNT(b) > 0 THEN true ELSE false END FROM Event b "
           + "WHERE b.createdBy.username = :username "

@@ -1,7 +1,7 @@
 package com.viladevcorp.hosteo.controller;
 
 import com.viladevcorp.hosteo.model.SchedulerInfo;
-import com.viladevcorp.hosteo.model.dto.AlertInfo;
+import com.viladevcorp.hosteo.model.dto.JobsInfo;
 import com.viladevcorp.hosteo.model.dto.WorkerAssignmentDto;
 import com.viladevcorp.hosteo.service.WorkflowService;
 import com.viladevcorp.hosteo.utils.ApiResponse;
@@ -37,16 +37,15 @@ public class WorkflowController {
     this.workflowService = workflowService;
   }
 
-  @GetMapping("/alerts")
-  public ResponseEntity<ApiResponse<AlertInfo>> getAlerts() {
-    log.info("[WorkflowController.getAlerts] - Getting alerts");
-    AlertInfo alerts = workflowService.getAlerts();
+  @GetMapping("/jobs")
+  public ResponseEntity<ApiResponse<JobsInfo>> getJobs() {
+    log.info("[WorkflowController.getJobs] - Getting jobs");
+    JobsInfo jobs = workflowService.getJobs();
     log.info(
-        "[WorkflowController.getAlerts] - Retrieved {} alerts ({} red, {} yellow)",
-        alerts.getAlerts().size(),
-        alerts.getNRedAlerts(),
-        alerts.getNYellowAlerts());
-    return ResponseEntity.ok().body(new ApiResponse<>(alerts));
+        "[WorkflowController.getJobs] - Retrieved {} unassigned and {} uncompleted jobs",
+        jobs.getUnassignedJobs().size(),
+        jobs.getUncompletedJobs().size());
+    return ResponseEntity.ok().body(new ApiResponse<>(jobs));
   }
 
   @GetMapping("/scheduler/{startDateStr}")

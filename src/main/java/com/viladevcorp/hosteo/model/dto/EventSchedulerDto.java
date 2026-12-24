@@ -56,8 +56,6 @@ public class EventSchedulerDto extends BaseEntityDto {
   private int nCompletedAssignments;
   private List<AssignmentDto> uncompletedAssignments;
 
-  private Alert alert;
-
   private boolean overdue;
 
   /** True when the event belongs to a hidden apartment and must be treated as read-only. */

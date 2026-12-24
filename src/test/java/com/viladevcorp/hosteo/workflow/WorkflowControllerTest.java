@@ -10,10 +10,10 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.viladevcorp.hosteo.common.BaseControllerTest;
 import com.viladevcorp.hosteo.common.TestUtils;
 import com.viladevcorp.hosteo.model.*;
-import com.viladevcorp.hosteo.model.dto.AlertInfo;
-import com.viladevcorp.hosteo.model.dto.AlertItem;
 import com.viladevcorp.hosteo.model.dto.AssignmentDto;
 import com.viladevcorp.hosteo.model.dto.EventSchedulerDto;
+import com.viladevcorp.hosteo.model.dto.Job;
+import com.viladevcorp.hosteo.model.dto.JobsInfo;
 import com.viladevcorp.hosteo.model.dto.WorkerAssignmentDto;
 import com.viladevcorp.hosteo.model.types.*;
 import com.viladevcorp.hosteo.repository.*;
@@ -25,7 +25,6 @@ import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
-import java.util.UUID;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -62,6 +61,8 @@ class WorkflowControllerTest extends BaseControllerTest {
 
   @Autowired private ApartmentRepository apartmentRepository;
 
+  @Autowired private AssignmentRepository assignmentRepository;
+
   @Autowired private MockMvc mockMvc;
 
   @Autowired private ObjectMapper objectMapper;
@@ -80,7 +81,7 @@ class WorkflowControllerTest extends BaseControllerTest {
 
       Apartment apartment =
           apartmentRepository.save(
-              Apartment.builder().name("Test Alert Apartment").state(ApartmentState.USED).build());
+              Apartment.builder().name("Test Scheduler Apartment").state(ApartmentState.USED).build());
 
       taskRepository.save(
           Task.builder()
@@ -146,97 +147,167 @@ class WorkflowControllerTest extends BaseControllerTest {
   }
 
   @Nested
-  @DisplayName("Get alerts")
-  class Alerts {
+  @DisplayName("Get jobs")
+  class Jobs {
 
     @Test
-    void When_GetAlerts_ReturnRedFirstThenYellowByStartDateAsc() throws Exception {
+    void When_GetJobs_ReturnUnassignedAndUncompletedGroupsOrderedByEndDateAsc()
+        throws Exception {
       TestUtils.injectUserSession(ACTIVE_USER_USERNAME_1, userRepository);
       Instant now = Instant.parse(NOW);
 
-      Apartment apartment =
-          apartmentRepository.save(
-              Apartment.builder().name("Test Alert Apartment").state(ApartmentState.USED).build());
+      // Seeded fixtures from resetAssignments() already cover:
+      //   - apt1 / ev1 (FINISHED, all tasks FINISHED) -> excluded from both groups
+      //   - apt2 / ev2 (IN_PROGRESS, ending 2025-12-05, mandatory task assigned, 3 PENDING
+      //     assignments, nextEvent = ev4) -> uncompleted only
+      //   - ev3, ev4, ev5 (PENDING in Jan/Feb 2026) -> beyond 7-day window
+      // Reuse apt3 (no seeded tasks/events) and wk1 to add only the remaining edge cases.
+      Apartment apartment = testSetupHelper.getTestApartments().get(2);
+      Worker worker = testSetupHelper.getTestWorkers().get(0);
+      Event seededInProgressEvent = testSetupHelper.getTestEvents().get(1);
+      Event seededNextEventForApt2 = testSetupHelper.getTestEvents().get(3);
 
-      taskRepository.save(
-          Task.builder()
-              .name("Test Mandatory Task")
-              .type(TaskType.MANDATORY)
-              .category(CategoryEnum.CLEANING)
-              .duration(60)
+      Task mandatoryTask1 =
+          taskRepository.save(
+              Task.builder()
+                  .name("Mandatory Cleaning")
+                  .type(TaskType.MANDATORY)
+                  .category(CategoryEnum.CLEANING)
+                  .duration(60)
+                  .apartment(apartment)
+                  .steps(new ArrayList<>())
+                  .build());
+
+      Task mandatoryTask2 =
+          taskRepository.save(
+              Task.builder()
+                  .name("Mandatory Inspection")
+                  .type(TaskType.MANDATORY)
+                  .category(CategoryEnum.INSPECTION)
+                  .duration(30)
+                  .apartment(apartment)
+                  .steps(new ArrayList<>())
+                  .build());
+
+      Task extraTask =
+          taskRepository.save(
+              Task.builder()
+                  .name("Extra Restock")
+                  .type(TaskType.EXTRA)
+                  .category(CategoryEnum.OTHER)
+                  .duration(15)
+                  .apartment(apartment)
+                  .steps(new ArrayList<>())
+                  .build());
+
+      // Older superseded FINISHED event — should be excluded because a newer FINISHED event exists.
+      eventRepository.save(
+          Event.builder()
+              .name("Superseded Finished Event")
               .apartment(apartment)
-              .steps(new ArrayList<>())
+              .startDate(now.minusSeconds(20 * 24 * 3600))
+              .endDate(now.minusSeconds(18 * 24 * 3600))
+              .state(EventState.FINISHED)
+              .type(EventType.BOOKING)
               .build());
 
-      // Previous FINISHED event that dirtied the apartment — the predecessor of the 1-day event.
-      Event finishedPredecessor =
+      // Last FINISHED event: has mandatoryTask1 assigned (PENDING), mandatoryTask2 unassigned,
+      // and extraTask assigned (PENDING) -> should appear in BOTH unassigned and uncompleted.
+      Event lastFinishedEvent =
           eventRepository.save(
               Event.builder()
-                  .name("Predecessor Event")
+                  .name("Finished Event Needing Both")
                   .apartment(apartment)
-                  .startDate(now.minusSeconds(10 * 24 * 3600))
-                  .endDate(now.minusSeconds(8 * 24 * 3600))
+                  .startDate(now.minusSeconds(5 * 24 * 3600))
+                  .endDate(now.minusSeconds(2 * 24 * 3600))
                   .state(EventState.FINISHED)
                   .type(EventType.BOOKING)
                   .build());
 
-      String eventIn1DaysName = "Test Event 1 Day";
-      String eventIn3DaysName = "Test Event 3 Days";
+      assignmentRepository.save(
+          Assignment.builder()
+              .event(lastFinishedEvent)
+              .task(mandatoryTask1)
+              .worker(worker)
+              .startDate(now.minusSeconds(24 * 3600))
+              .endDate(now.minusSeconds(23 * 3600))
+              .state(AssignmentState.PENDING)
+              .build());
 
-      // PENDING event starting in 1 day — RED alert, predecessor is the finished event.
-      Event eventIn1Days =
+      assignmentRepository.save(
+          Assignment.builder()
+              .event(lastFinishedEvent)
+              .task(extraTask)
+              .worker(worker)
+              .startDate(now.minusSeconds(22 * 3600))
+              .endDate(now.minusSeconds(21 * 3600))
+              .state(AssignmentState.PENDING)
+              .build());
+
+      // Upcoming PENDING event ending in 3 days (within 7 days) — no assignments yet -> unassigned only.
+      Event upcomingWithin7Days =
           eventRepository.save(
               Event.builder()
-                  .name(eventIn1DaysName)
+                  .name("Upcoming Within 7 Days")
                   .apartment(apartment)
                   .startDate(now.plusSeconds(24 * 3600))
-                  .endDate(now.plusSeconds(2 * 24 * 3600))
+                  .endDate(now.plusSeconds(3 * 24 * 3600))
                   .state(EventState.PENDING)
                   .type(EventType.BOOKING)
                   .build());
 
-      // PENDING event starting in 3 days — YELLOW alert, predecessor is the 1-day event.
-      Event eventIn3Days =
+      // Event ending in 10 days (beyond 7-day window) — should be excluded, but used as nextEvent.
+      Event beyond7Days =
           eventRepository.save(
               Event.builder()
-                  .name(eventIn3DaysName)
+                  .name("Beyond 7 Days")
                   .apartment(apartment)
-                  .startDate(now.plusSeconds(3 * 24 * 3600))
-                  .endDate(now.plusSeconds(4 * 24 * 3600))
+                  .startDate(now.plusSeconds(8 * 24 * 3600))
+                  .endDate(now.plusSeconds(10 * 24 * 3600))
                   .state(EventState.PENDING)
                   .type(EventType.BOOKING)
                   .build());
 
       String resultString =
           mockMvc
-              .perform(get("/api/alerts"))
+              .perform(get("/api/jobs"))
               .andExpect(status().isOk())
               .andReturn()
               .getResponse()
               .getContentAsString();
 
-      TypeReference<ApiResponse<AlertInfo>> typeReference = new TypeReference<>() {};
-      ApiResponse<AlertInfo> result = objectMapper.readValue(resultString, typeReference);
+      TypeReference<ApiResponse<JobsInfo>> typeReference = new TypeReference<>() {};
+      ApiResponse<JobsInfo> result = objectMapper.readValue(resultString, typeReference);
 
-      AlertInfo alertInfo = result.getData();
-      assertEquals(1, alertInfo.getNRedAlerts());
-      assertEquals(1, alertInfo.getNYellowAlerts());
+      JobsInfo jobsInfo = result.getData();
+      assertNotNull(jobsInfo);
 
-      List<AlertItem> alerts = alertInfo.getAlerts();
-      assertEquals(2, alerts.size());
+      // Unassigned group: lastFinishedEvent first (2025-12-02), then upcomingWithin7Days (2025-12-07).
+      List<Job> unassigned = jobsInfo.getUnassignedJobs();
+      assertEquals(2, unassigned.size());
+      assertEquals(lastFinishedEvent.getId(), unassigned.get(0).getEvent().getId());
+      assertEquals(1, unassigned.get(0).getEvent().getMandatoryUnassignedTasks().size());
+      assertEquals(
+          mandatoryTask2.getId(),
+          unassigned.get(0).getEvent().getMandatoryUnassignedTasks().get(0).getId());
+      assertNotNull(unassigned.get(0).getNextEvent());
+      assertEquals(upcomingWithin7Days.getId(), unassigned.get(0).getNextEvent().getId());
 
-      AlertItem red = alerts.get(0);
-      AlertItem yellow = alerts.get(1);
+      assertEquals(upcomingWithin7Days.getId(), unassigned.get(1).getEvent().getId());
+      assertEquals(2, unassigned.get(1).getEvent().getMandatoryUnassignedTasks().size());
+      assertNotNull(unassigned.get(1).getNextEvent());
+      assertEquals(beyond7Days.getId(), unassigned.get(1).getNextEvent().getId());
 
-      assertEquals(Alert.DAYS_LEFT_2_UNASSIGNED, red.getAlertType());
-      assertEquals(eventIn1Days.getId(), red.getEvent().getId());
-      assertEquals(eventIn1DaysName, red.getEvent().getName());
-      assertEquals(finishedPredecessor.getId(), red.getPrevEvent().getId());
+      // Uncompleted group: lastFinishedEvent (2025-12-02), then seeded ev2 (2025-12-05).
+      List<Job> uncompleted = jobsInfo.getUncompletedJobs();
+      assertEquals(2, uncompleted.size());
+      assertEquals(lastFinishedEvent.getId(), uncompleted.get(0).getEvent().getId());
+      assertEquals(2, uncompleted.get(0).getEvent().getUncompletedAssignments().size());
 
-      assertEquals(Alert.DAYS_LEFT_5_UNASSIGNED, yellow.getAlertType());
-      assertEquals(eventIn3Days.getId(), yellow.getEvent().getId());
-      assertEquals(eventIn3DaysName, yellow.getEvent().getName());
-      assertEquals(eventIn1Days.getId(), yellow.getPrevEvent().getId());
+      assertEquals(seededInProgressEvent.getId(), uncompleted.get(1).getEvent().getId());
+      assertEquals(3, uncompleted.get(1).getEvent().getUncompletedAssignments().size());
+      assertNotNull(uncompleted.get(1).getNextEvent());
+      assertEquals(seededNextEventForApt2.getId(), uncompleted.get(1).getNextEvent().getId());
     }
   }
 
