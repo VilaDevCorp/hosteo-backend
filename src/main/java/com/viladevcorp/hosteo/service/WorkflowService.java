@@ -419,11 +419,16 @@ public class WorkflowService {
 
       // 1. Detect OVERLAPPING event conflicts by walking the timeline and snapshotting each group
       // of events that are simultaneously active.
+      Set<UUID> overlappingEventIds = new HashSet<>();
       List<List<Event>> overlapGroups = findOverlappingGroups(apartmentEvents);
       for (List<Event> overlapGroup : overlapGroups) {
         // Ignore the overlap group if all events are finished (history, we dont care)
         if (overlapGroup.stream().allMatch(e -> e.getState().isFinished())) {
           continue;
+        }
+
+        for (Event overlappedEvent : overlapGroup) {
+          overlappingEventIds.add(overlappedEvent.getId());
         }
 
         List<EventDto> overlappedEvents = overlapGroup.stream().map(EventDto::new).toList();
@@ -449,6 +454,9 @@ public class WorkflowService {
       // event ends, or ending after the next PENDING event starts).
       for (int i = 0; i < apartmentEvents.size(); i++) {
         Event conflictedEvent = apartmentEvents.get(i);
+        if (overlappingEventIds.contains(conflictedEvent.getId())) {
+          continue;
+        }
 
         // Find the earliest subsequent event with a strictly positive gap after conflictedEvent
         Event conflictingEvent = null;
