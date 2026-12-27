@@ -11,6 +11,7 @@ import com.viladevcorp.hosteo.common.BaseControllerTest;
 import com.viladevcorp.hosteo.common.TestUtils;
 import com.viladevcorp.hosteo.model.*;
 import com.viladevcorp.hosteo.model.dto.AssignmentDto;
+import com.viladevcorp.hosteo.model.dto.ConflictDto;
 import com.viladevcorp.hosteo.model.dto.EventSchedulerDto;
 import com.viladevcorp.hosteo.model.dto.Job;
 import com.viladevcorp.hosteo.model.dto.JobsInfo;
@@ -62,6 +63,8 @@ class WorkflowControllerTest extends BaseControllerTest {
   @Autowired private ApartmentRepository apartmentRepository;
 
   @Autowired private AssignmentRepository assignmentRepository;
+
+  @Autowired private WorkerRepository workerRepository;
 
   @Autowired private MockMvc mockMvc;
 
@@ -395,6 +398,170 @@ class WorkflowControllerTest extends BaseControllerTest {
       mockMvc
           .perform(get("/api/scheduler/assignments").param("startDate", "01-11-2025"))
           .andExpect(status().isBadRequest());
+    }
+  }
+
+  @Nested
+  @DisplayName("Get conflicts")
+  class Conflicts {
+
+    @Test
+    void When_GetConflicts_ReturnsOverlappingBeforeCleaningAndRespectsRules() throws Exception {
+      TestUtils.injectUserSession(ACTIVE_USER_USERNAME_1, userRepository);
+
+      Worker worker =
+          workerRepository.save(
+              Worker.builder().name("Conflict Cleaner").language(Language.EN).build());
+
+      // Apartment 1: NO_SOON_ENOUGH_CLEANING (should NOT also emit OVERLAPPING for the late task)
+      Apartment aptCleaning =
+          apartmentRepository.save(
+              Apartment.builder().name("Apt Cleaning").state(ApartmentState.READY).build());
+      Task cleaningTask =
+          taskRepository.save(
+              Task.builder()
+                  .name("Deep Clean")
+                  .type(TaskType.MANDATORY)
+                  .category(CategoryEnum.CLEANING)
+                  .duration(60)
+                  .apartment(aptCleaning)
+                  .steps(new ArrayList<>())
+                  .build());
+
+      Event eventA =
+          eventRepository.save(
+              Event.builder()
+                  .name("Guest A")
+                  .apartment(aptCleaning)
+                  .startDate(Instant.parse("2026-01-04T15:00:00Z"))
+                  .endDate(Instant.parse("2026-01-05T11:00:00Z"))
+                  .state(EventState.FINISHED)
+                  .type(EventType.BOOKING)
+                  .source(EventSource.AIRBNB)
+                  .build());
+      Event eventB =
+          eventRepository.save(
+              Event.builder()
+                  .name("Guest B")
+                  .apartment(aptCleaning)
+                  .startDate(Instant.parse("2026-01-05T15:00:00Z"))
+                  .endDate(Instant.parse("2026-01-08T11:00:00Z"))
+                  .state(EventState.PENDING)
+                  .type(EventType.BOOKING)
+                  .source(EventSource.BOOKING)
+                  .build());
+      // Scheduled Tuesday 16:00-17:00, which is after Guest B starts (Mon 15:00) AND inside Guest B
+      Assignment lateAssignment =
+          assignmentRepository.save(
+              Assignment.builder()
+                  .task(cleaningTask)
+                  .event(eventA)
+                  .worker(worker)
+                  .startDate(Instant.parse("2026-01-06T16:00:00Z"))
+                  .endDate(Instant.parse("2026-01-06T17:00:00Z"))
+                  .state(AssignmentState.PENDING)
+                  .build());
+
+      // Apartment 2: Chain overlap A-B-C where A & C do NOT overlap -> 2 separate cliques {A,B} and
+      // {B,C}
+      Apartment aptChain =
+          apartmentRepository.save(
+              Apartment.builder().name("Apt Chain").state(ApartmentState.READY).build());
+      Event chainA =
+          eventRepository.save(
+              Event.builder()
+                  .name("Chain A")
+                  .apartment(aptChain)
+                  .startDate(Instant.parse("2026-02-01T10:00:00Z"))
+                  .endDate(Instant.parse("2026-02-03T10:00:00Z"))
+                  .state(EventState.PENDING)
+                  .type(EventType.BOOKING)
+                  .source(EventSource.AIRBNB)
+                  .build());
+      Event chainB =
+          eventRepository.save(
+              Event.builder()
+                  .name("Chain B")
+                  .apartment(aptChain)
+                  .startDate(Instant.parse("2026-02-02T10:00:00Z"))
+                  .endDate(Instant.parse("2026-02-05T10:00:00Z"))
+                  .state(EventState.PENDING)
+                  .type(EventType.BOOKING)
+                  .source(EventSource.BOOKING)
+                  .build());
+      Event chainC =
+          eventRepository.save(
+              Event.builder()
+                  .name("Chain C")
+                  .apartment(aptChain)
+                  .startDate(Instant.parse("2026-02-04T10:00:00Z"))
+                  .endDate(Instant.parse("2026-02-06T10:00:00Z"))
+                  .state(EventState.PENDING)
+                  .type(EventType.BOOKING)
+                  .source(EventSource.NONE)
+                  .build());
+
+      // Apartment 3: All-finished overlap -> should be ignored
+      Apartment aptFinished =
+          apartmentRepository.save(
+              Apartment.builder().name("Apt Finished").state(ApartmentState.READY).build());
+      eventRepository.save(
+          Event.builder()
+              .name("Past 1")
+              .apartment(aptFinished)
+              .startDate(Instant.parse("2025-10-01T10:00:00Z"))
+              .endDate(Instant.parse("2025-10-03T10:00:00Z"))
+              .state(EventState.FINISHED)
+              .type(EventType.BOOKING)
+              .build());
+      eventRepository.save(
+          Event.builder()
+              .name("Past 2")
+              .apartment(aptFinished)
+              .startDate(Instant.parse("2025-10-02T10:00:00Z"))
+              .endDate(Instant.parse("2025-10-04T10:00:00Z"))
+              .state(EventState.FINISHED)
+              .type(EventType.BOOKING)
+              .build());
+
+      String resultString =
+          mockMvc
+              .perform(get("/api/conflicts"))
+              .andExpect(status().isOk())
+              .andReturn()
+              .getResponse()
+              .getContentAsString();
+
+      TypeReference<ApiResponse<List<ConflictDto>>> typeReference = new TypeReference<>() {};
+      List<ConflictDto> conflicts = objectMapper.readValue(resultString, typeReference).getData();
+
+      assertNotNull(conflicts);
+      assertEquals(3, conflicts.size());
+
+      // OVERLAPPING conflicts appear first
+      assertEquals(ConflictType.OVERLAPPING, conflicts.get(0).getType());
+      assertEquals(aptChain.getId(), conflicts.get(0).getApartment().getId());
+      assertEquals(
+          Set.of(chainA.getId(), chainB.getId()),
+          Set.copyOf(
+              conflicts.get(0).getOverlappedEvents().stream().map(e -> e.getId()).toList()));
+
+      assertEquals(ConflictType.OVERLAPPING, conflicts.get(1).getType());
+      assertEquals(aptChain.getId(), conflicts.get(1).getApartment().getId());
+      assertEquals(
+          Set.of(chainB.getId(), chainC.getId()),
+          Set.copyOf(
+              conflicts.get(1).getOverlappedEvents().stream().map(e -> e.getId()).toList()));
+
+      // NO_SOON_ENOUGH_CLEANING appears after OVERLAPPING
+      ConflictDto cleaningConflict = conflicts.get(2);
+      assertEquals(ConflictType.NO_SOON_ENOUGH_CLEANING, cleaningConflict.getType());
+      assertEquals(aptCleaning.getId(), cleaningConflict.getApartment().getId());
+      assertEquals(eventA.getId(), cleaningConflict.getConflictedEvent().getId());
+      assertEquals(eventB.getId(), cleaningConflict.getConflictingEvent().getId());
+      assertEquals(1, cleaningConflict.getAssignmentsToReschedule().size());
+      assertEquals(
+          lateAssignment.getId(), cleaningConflict.getAssignmentsToReschedule().get(0).getId());
     }
   }
 }

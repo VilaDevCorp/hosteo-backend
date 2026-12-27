@@ -316,54 +316,6 @@ class AssignmentControllerTest extends BaseControllerTest {
     }
 
     @Test
-    void When_CreateAssignment_StartDateConflictsWithExistingAssignment_Conflict()
-        throws Exception {
-      TestUtils.injectUserSession(ACTIVE_USER_USERNAME_1, userRepository);
-
-      Task assignmentTask1 = testSetupHelper.getTestTasks().get(0);
-      Task assignmentTask2 = testSetupHelper.getTestTasks().get(1);
-      Worker assignmentWorker1 = testSetupHelper.getTestWorkers().get(0);
-      Worker assignmentWorker2 = testSetupHelper.getTestWorkers().get(1);
-      Event assignmentEvent = testSetupHelper.getTestEvents().get(NEW_ASSIGNMENT_EVENT_POSITION);
-
-      Instant startDate = TestUtils.dateStrToInstant(NEW_ASSIGNMENT_START_DATE);
-      Instant endDate = startDate.plusSeconds(assignmentTask1.getDuration() * 60L);
-
-      assignmentRepository.save(
-          Assignment.builder()
-              .task(assignmentTask1)
-              .event(assignmentEvent)
-              .startDate(startDate)
-              .endDate(endDate)
-              .worker(assignmentWorker1)
-              .state(NEW_ASSIGNMENT_STATE)
-              .build());
-
-      AssignmentCreateForm form = new AssignmentCreateForm();
-      form.setTaskId(assignmentTask2.getId());
-      form.setEventId(assignmentEvent.getId());
-      form.setStartDate(startDate);
-      form.setEndDate(endDate);
-      form.setWorkerId(assignmentWorker2.getId());
-      form.setState(NEW_ASSIGNMENT_STATE);
-
-      String resultString =
-          mockMvc
-              .perform(
-                  post("/api/assignment")
-                      .contentType("application/json")
-                      .content(objectMapper.writeValueAsString(form)))
-              .andExpect(status().isConflict())
-              .andReturn()
-              .getResponse()
-              .getContentAsString();
-
-      TypeReference<ApiResponse<AssignmentDto>> typeReference = new TypeReference<>() {};
-      ApiResponse<AssignmentDto> result = objectMapper.readValue(resultString, typeReference);
-      assertEquals(CodeErrors.NOT_AVAILABLE_DATES, result.getErrorCode());
-    }
-
-    @Test
     void When_CreateAssignment_WorkerNotAvailable_Conflict() throws Exception {
       TestUtils.injectUserSession(ACTIVE_USER_USERNAME_1, userRepository);
 
@@ -696,8 +648,7 @@ class AssignmentControllerTest extends BaseControllerTest {
               .perform(
                   patch("/api/assignments/state/" + AssignmentState.FINISHED)
                       .contentType("application/json")
-                      .content(
-                          objectMapper.writeValueAsString(Set.of(assignmentToUpdate.getId()))))
+                      .content(objectMapper.writeValueAsString(Set.of(assignmentToUpdate.getId()))))
               .andExpect(status().isOk())
               .andReturn()
               .getResponse()
@@ -714,8 +665,7 @@ class AssignmentControllerTest extends BaseControllerTest {
           CodeErrors.COMPLETE_TASK_ON_NOT_FINISHED_EVENT,
           result.getData().getErrors().get(0).getError());
 
-      Assignment persisted =
-          assignmentRepository.findById(assignmentToUpdate.getId()).orElse(null);
+      Assignment persisted = assignmentRepository.findById(assignmentToUpdate.getId()).orElse(null);
       assertNotNull(persisted);
       assertEquals(originalState, persisted.getState());
     }
@@ -999,7 +949,8 @@ class AssignmentControllerTest extends BaseControllerTest {
     void WhenAddOrDeleteTask_ApartmentStateRecalculated() throws Exception {
       TestUtils.injectUserSession(ACTIVE_USER_USERNAME_1, userRepository);
 
-      // We create a task on an apartment with all tasks finished (so ready, but creating one should
+      // We create a task on an apartment with all tasks finished (so ready, but
+      // creating one should
       // set the state to USED
       Apartment relatedApartment = testSetupHelper.getTestApartments().get(0);
       TaskCreateForm form = new TaskCreateForm();
@@ -1044,7 +995,8 @@ class AssignmentControllerTest extends BaseControllerTest {
     void When_UpdatedAssignmentState_ApartmentStateRecalculated() throws Exception {
       TestUtils.injectUserSession(ACTIVE_USER_USERNAME_1, userRepository);
       Assignment assignmentToUpdate = testSetupHelper.getTestAssignments().get(0);
-      // We set the assignment back to PENDING, so the state of the apartment should go back to USED
+      // We set the assignment back to PENDING, so the state of the apartment should
+      // go back to USED
       mockMvc
           .perform(
               patch(
@@ -1060,7 +1012,8 @@ class AssignmentControllerTest extends BaseControllerTest {
               .orElseThrow(EntityNotFoundException::new);
       assertEquals(ApartmentState.USED, apartment.getState());
 
-      // Now we update back the assignment state to FINISHED, so the apartment should go back to
+      // Now we update back the assignment state to FINISHED, so the apartment should
+      // go back to
       // READY
       mockMvc
           .perform(
@@ -1081,7 +1034,8 @@ class AssignmentControllerTest extends BaseControllerTest {
     @Test
     void When_CreateDeleteAssignment_ApartmentStateRecalculated() throws Exception {
       TestUtils.injectUserSession(ACTIVE_USER_USERNAME_1, userRepository);
-      // We delete one of the completed assignments so the apartment should change to USED
+      // We delete one of the completed assignments so the apartment should change to
+      // USED
       Assignment assignment = testSetupHelper.getTestAssignments().get(0);
       mockMvc
           .perform(delete("/api/assignment/" + assignment.getId()).contentType("application/json"))
@@ -1092,7 +1046,8 @@ class AssignmentControllerTest extends BaseControllerTest {
               .orElseThrow(EntityNotFoundException::new);
       assertEquals(ApartmentState.USED, apartment.getState());
 
-      // We create back the completed assignment for the event, so the apartment is going to go back
+      // We create back the completed assignment for the event, so the apartment is
+      // going to go back
       // to READY
       AssignmentCreateForm form = new AssignmentCreateForm();
       form.setTaskId(

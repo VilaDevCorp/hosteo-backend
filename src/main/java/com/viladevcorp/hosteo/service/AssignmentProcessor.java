@@ -67,26 +67,6 @@ public class AssignmentProcessor {
     ServiceUtils.validateDateRange(startDate, endDate);
 
     UUID apartmentId = task.getApartment().getId();
-    // Validate that apartment is available in the selected dates (not events nor
-    // assignments)
-    Pair<Event, Assignment> conflicts =
-        ServiceUtils.getScheduleConflicts(
-            eventRepository,
-            assignmentRepository,
-            apartmentId,
-            startDate,
-            endDate,
-            null,
-            assignmentId);
-    if (conflicts.a != null || conflicts.b != null) {
-      log.error(
-          "[{}] - Apartment with id: {} is not available between {} and {}",
-          "EventService.validateAssignment",
-          apartmentId,
-          startDate,
-          endDate);
-      throw new NotAvailableDatesException("Apartment is not available in the selected dates.");
-    }
     // Validate that worker is available in the selected dates
     if (assignmentRepository.checkWorkerAvailability(
         AuthUtils.getUsername(), worker.getId(), startDate, endDate, assignmentId)) {

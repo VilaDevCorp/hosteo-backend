@@ -148,6 +148,30 @@ public interface EventRepository extends EntityRepository<Event> {
       @Param("username") String username, @Param("endDate") Instant endDate);
 
   @Query(
+      "SELECT MIN(b.startDate) FROM Event b "
+          + "WHERE b.createdBy.username = :username "
+          + "AND b.apartment.visible = true "
+          + "AND b.state <> com.viladevcorp.hosteo.model.types.EventState.FINISHED")
+  Instant findMinActiveStartDate(@Param("username") String username);
+
+  @Query(
+      "SELECT b FROM Event b "
+          + "JOIN FETCH b.apartment ap "
+          + "WHERE b.createdBy.username = :username "
+          + "AND ap.visible = true "
+          + "AND (b.state <> com.viladevcorp.hosteo.model.types.EventState.FINISHED "
+          + "  OR b.endDate > :minActiveStart "
+          + "  OR EXISTS ("
+          + "    SELECT 1 FROM Assignment a "
+          + "    WHERE a.event = b "
+          + "    AND a.state = com.viladevcorp.hosteo.model.types.AssignmentState.PENDING "
+          + "    AND a.task.visible = true"
+          + "  )) "
+          + "ORDER BY ap.id ASC, b.startDate ASC, b.endDate ASC, b.id ASC")
+  List<Event> findConflictCandidateEvents(
+      @Param("username") String username, @Param("minActiveStart") Instant minActiveStart);
+
+  @Query(
       "SELECT CASE WHEN COUNT(b) > 0 THEN true ELSE false END FROM Event b "
           + "WHERE b.createdBy.username = :username "
           + "AND b.apartment.id = :apartmentId "

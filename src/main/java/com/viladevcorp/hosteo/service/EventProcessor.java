@@ -137,25 +137,6 @@ public class EventProcessor {
     if (!apartment.isVisible()) {
       throw new EntityFrozenException("Cannot create an event for a hidden apartment.");
     }
-    Pair<Event, Assignment> conflicts =
-        ServiceUtils.getScheduleConflicts(
-            eventRepository,
-            assignmentRepository,
-            form.getApartmentId(),
-            form.getStartDate(),
-            form.getEndDate(),
-            null,
-            null);
-
-    if (conflicts.a != null || conflicts.b != null) {
-      log.error(
-          "[{}] - Apartment with id: {} is not available between {} and {}",
-          "EventService.createEvent",
-          form.getApartmentId(),
-          form.getStartDate(),
-          form.getEndDate());
-      throw new NotAvailableDatesException("Apartment is not available in the selected dates.");
-    }
 
     Event event =
         Event.builder()

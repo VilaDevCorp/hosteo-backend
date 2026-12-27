@@ -92,6 +92,29 @@ public interface AssignmentRepository extends EntityRepository<Assignment> {
       @Param("endDate") Instant endDate);
 
   @Query(
+      "SELECT MIN(a.startDate) FROM Assignment a "
+          + "WHERE a.createdBy.username = :username "
+          + "AND a.task.apartment.visible = true "
+          + "AND a.task.visible = true "
+          + "AND a.state = com.viladevcorp.hosteo.model.types.AssignmentState.PENDING")
+  Instant findMinPendingStartDate(@Param("username") String username);
+
+  @Query(
+      "SELECT a FROM Assignment a "
+          + "JOIN FETCH a.worker w "
+          + "JOIN FETCH a.task t "
+          + "JOIN FETCH t.apartment ap "
+          + "LEFT JOIN FETCH a.event e "
+          + "WHERE a.createdBy.username = :username "
+          + "AND ap.visible = true "
+          + "AND t.visible = true "
+          + "AND (a.state = com.viladevcorp.hosteo.model.types.AssignmentState.PENDING "
+          + "  OR a.endDate > :minActiveStart) "
+          + "ORDER BY ap.id ASC, a.startDate ASC, a.endDate ASC, a.id ASC")
+  List<Assignment> findConflictCandidateAssignments(
+      @Param("username") String username, @Param("minActiveStart") Instant minActiveStart);
+
+  @Query(
       "SELECT a FROM Assignment a WHERE a.createdBy.username = :username  "
           + "AND a.id IN :ids ORDER BY a.startDate ASC ")
   List<Assignment> findInIdsAndCreatedByUsername(Set<UUID> ids, String username);

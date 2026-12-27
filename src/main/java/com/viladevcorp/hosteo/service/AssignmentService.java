@@ -275,10 +275,11 @@ public class AssignmentService {
               .findFirstEventAfterDateWithState(
                   AuthUtils.getAuthUser().getId(),
                   event.getApartment().getId(),
-                  event.getEndDate(),
+                  event.getStartDate(),
                   null)
               .orElse(null);
-      return new AssignmentWithNextEventDto(assignment, new EventDto(nextEvent));
+      return new AssignmentWithNextEventDto(
+          assignment, nextEvent != null ? new EventDto(nextEvent) : null);
     }
   }
 

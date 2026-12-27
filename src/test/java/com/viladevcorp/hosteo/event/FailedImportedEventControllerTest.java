@@ -198,15 +198,14 @@ class FailedImportedEventControllerTest extends BaseControllerTest {
               .readValue(
                   resultString, new TypeReference<ApiResponse<ImportResultDto>>() {})
               .getData();
-      assertEquals(6, result.getSuccessCount());
+      assertEquals(9, result.getSuccessCount());
 
       Map<String, Long> errorsByCode =
           result.getFailedEvents().stream()
               .collect(
                   Collectors.groupingBy(FailedImportedEventDto::getError, Collectors.counting()));
-      assertEquals(4, result.getFailedEvents().size());
+      assertEquals(1, result.getFailedEvents().size());
       assertEquals(1L, errorsByCode.getOrDefault(CodeErrors.UNRECOGNIZED_APARTMENT_ID, 0L));
-      assertEquals(3L, errorsByCode.getOrDefault(CodeErrors.NOT_AVAILABLE_DATES, 0L));
     }
   }
 

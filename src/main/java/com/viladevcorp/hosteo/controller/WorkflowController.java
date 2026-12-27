@@ -1,6 +1,7 @@
 package com.viladevcorp.hosteo.controller;
 
 import com.viladevcorp.hosteo.model.SchedulerInfo;
+import com.viladevcorp.hosteo.model.dto.ConflictDto;
 import com.viladevcorp.hosteo.model.dto.JobsInfo;
 import com.viladevcorp.hosteo.model.dto.WorkerAssignmentDto;
 import com.viladevcorp.hosteo.service.WorkflowService;
@@ -46,6 +47,14 @@ public class WorkflowController {
         jobs.getUnassignedJobs().size(),
         jobs.getUncompletedJobs().size());
     return ResponseEntity.ok().body(new ApiResponse<>(jobs));
+  }
+
+  @GetMapping("/conflicts")
+  public ResponseEntity<ApiResponse<List<ConflictDto>>> getConflicts() {
+    log.info("[WorkflowController.getConflicts] - Getting conflicts");
+    List<ConflictDto> conflicts = workflowService.getConflicts();
+    log.info("[WorkflowController.getConflicts] - Retrieved {} conflicts", conflicts.size());
+    return ResponseEntity.ok().body(new ApiResponse<>(conflicts));
   }
 
   @GetMapping("/scheduler/{startDateStr}")

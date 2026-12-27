@@ -11,7 +11,6 @@ import java.util.UUID;
 
 import com.viladevcorp.hosteo.model.Apartment;
 import com.viladevcorp.hosteo.model.types.EventType;
-import com.viladevcorp.hosteo.repository.TaskRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
@@ -50,8 +49,6 @@ class EventControllerTest extends BaseControllerTest {
   @Autowired private ApartmentRepository apartmentRepository;
 
   @Autowired private EventRepository eventRepository;
-
-  @Autowired private TaskRepository taskRepository;
 
   @Autowired private MockMvc mockMvc;
 
@@ -164,50 +161,6 @@ class EventControllerTest extends BaseControllerTest {
                   .content(objectMapper.writeValueAsString(form)))
           .andExpect(status().isNotFound());
     }
-
-    @Test
-    void When_CreateEventApartmentNotAvailable_Conflict() throws Exception {
-      TestUtils.injectUserSession(ACTIVE_USER_USERNAME_1, userRepository);
-      // Dates overlapping with an existing event
-      Instant startDate = TestUtils.dateStrToInstant(CREATED_EVENT_START_DATE_1);
-      Instant endDate = TestUtils.dateStrToInstant(CREATED_EVENT_END_DATE_1);
-
-      EventCreateForm form = new EventCreateForm();
-      form.setApartmentId(testSetupHelper.getTestApartments().get(0).getId());
-      form.setName(NEW_EVENT_NAME);
-      form.setStartDate(startDate);
-      form.setEndDate(endDate);
-      form.setType(NEW_EVENT_TYPE_1);
-
-      mockMvc
-          .perform(
-              post("/api/event")
-                  .contentType("application/json")
-                  .content(objectMapper.writeValueAsString(form)))
-          .andExpect(status().isConflict());
-
-      startDate = startDate.plusSeconds(24 * 60 * 60);
-      endDate = endDate.plusSeconds(24 * 60 * 60);
-
-      form.setStartDate(startDate);
-      form.setEndDate(endDate);
-
-      String resultString =
-          mockMvc
-              .perform(
-                  post("/api/event")
-                      .contentType("application/json")
-                      .content(objectMapper.writeValueAsString(form)))
-              .andExpect(status().isConflict())
-              .andReturn()
-              .getResponse()
-              .getContentAsString();
-
-      TypeReference<ApiResponse<EventDto>> typeReference = new TypeReference<>() {};
-      ApiResponse<EventDto> result = objectMapper.readValue(resultString, typeReference);
-
-      assertEquals(CodeErrors.NOT_AVAILABLE_DATES, result.getErrorCode());
-    }
   }
 
   @Nested
@@ -274,7 +227,7 @@ class EventControllerTest extends BaseControllerTest {
     }
 
     @Test
-    void When_UpdateEventNotAvailable_Conflict() throws Exception {
+    void When_UpdateEventOverlappingApartment_Ok() throws Exception {
       TestUtils.injectUserSession(ACTIVE_USER_USERNAME_1, userRepository);
 
       Instant startDate = TestUtils.dateStrToInstant(CREATED_EVENT_START_DATE_1);
@@ -290,20 +243,12 @@ class EventControllerTest extends BaseControllerTest {
       form.setSource(UPDATED_EVENT_SOURCE);
       form.setType(UPDATED_EVENT_TYPE);
 
-      String resultString =
-          mockMvc
-              .perform(
-                  put("/api/event")
-                      .contentType("application/json")
-                      .content(objectMapper.writeValueAsString(form)))
-              .andExpect(status().isConflict())
-              .andReturn()
-              .getResponse()
-              .getContentAsString();
-
-      TypeReference<ApiResponse<EventDto>> typeReference = new TypeReference<>() {};
-      ApiResponse<EventDto> result = objectMapper.readValue(resultString, typeReference);
-      assertEquals(CodeErrors.NOT_AVAILABLE_DATES, result.getErrorCode());
+      mockMvc
+          .perform(
+              put("/api/event")
+                  .contentType("application/json")
+                  .content(objectMapper.writeValueAsString(form)))
+          .andExpect(status().isOk());
     }
   }
 

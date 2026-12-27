@@ -78,26 +78,6 @@ public class EventService {
     }
     UUID apartmentId = event.getApartment().getId();
 
-    Pair<Event, Assignment> conflicts =
-        ServiceUtils.getScheduleConflicts(
-            eventRepository,
-            assignmentRepository,
-            apartmentId,
-            form.getStartDate(),
-            form.getEndDate(),
-            form.getId(),
-            null);
-
-    if (conflicts.a != null || conflicts.b != null) {
-      log.error(
-          "[{}] - Apartment with id: {} is not available between {} and {}",
-          "EventService.updateEvent",
-          apartmentId,
-          form.getStartDate(),
-          form.getEndDate());
-      throw new NotAvailableDatesException("Apartment is not available in the selected dates.");
-    }
-
     BeanUtils.copyProperties(form, event, "id");
 
     Event result = eventRepository.save(event);
