@@ -51,7 +51,8 @@ public class EventProcessor {
     }
   }
 
-  public void validateEventState(UUID apartmentId, EventState state, Instant startDate)
+  public void validateEventState(
+      UUID apartmentId, UUID eventId, EventState state, Instant startDate)
       throws NextOfPendingCannotBeInprogressOrFinished,
           PrevOfInProgressCannotBePendingOrInProgress,
           PrevOfFinishedCannotBeNotPendingOrInProgress,
@@ -93,6 +94,14 @@ public class EventProcessor {
             "[EventService.validateEventState] - Event cannot be set to IN_PROGRESS because there is a next event IN_PROGRESS or FINISHED for apartment id: {}",
             apartmentId);
         throw new NextOfInProgressCannotBeFinishedOrInProgress();
+      }
+      if (eventId != null
+          && eventRepository.existsEventByApartmentIdAndStateAndIdNot(
+              apartmentId, EventState.IN_PROGRESS, eventId)) {
+        log.error(
+            "[EventService.validateEventState] - Event cannot be set to IN_PROGRESS because another event is already IN_PROGRESS for apartment id: {}",
+            apartmentId);
+        throw new PrevOfInProgressCannotBePendingOrInProgress();
       }
     }
     if (state.isFinished()) {
@@ -152,7 +161,7 @@ public class EventProcessor {
     Event result = eventRepository.save(event);
     event.getApartment().getEvents().add(result);
     workflowService.calculateApartmentState(form.getApartmentId());
-    validateEventState(form.getApartmentId(), form.getState(), form.getStartDate());
+    validateEventState(form.getApartmentId(), result.getId(), form.getState(), form.getStartDate());
     return result;
   }
 
@@ -182,7 +191,7 @@ public class EventProcessor {
     Event result = eventRepository.save(event);
     try {
       workflowService.calculateApartmentState(result.getApartment().getId());
-      validateEventState(apartmentId, state, event.getStartDate());
+      validateEventState(apartmentId, result.getId(), state, event.getStartDate());
     } catch (Exception e) {
       TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
       throw e;

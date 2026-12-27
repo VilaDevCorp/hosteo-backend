@@ -82,7 +82,8 @@ public class EventService {
 
     Event result = eventRepository.save(event);
     workflowService.calculateApartmentState(result.getApartment().getId());
-    eventProcessor.validateEventState(apartmentId, form.getState(), form.getStartDate());
+    eventProcessor.validateEventState(
+        apartmentId, result.getId(), form.getState(), form.getStartDate());
 
     return result;
   }

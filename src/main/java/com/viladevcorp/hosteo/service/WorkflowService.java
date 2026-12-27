@@ -458,11 +458,11 @@ public class WorkflowService {
           continue;
         }
 
-        // Find the earliest subsequent event with a strictly positive gap after conflictedEvent
+        // Find the earliest subsequent event starting at or after conflictedEvent.endDate
         Event conflictingEvent = null;
         for (int j = i + 1; j < apartmentEvents.size(); j++) {
           Event candidate = apartmentEvents.get(j);
-          if (candidate.getStartDate().isAfter(conflictedEvent.getEndDate())) {
+          if (!candidate.getStartDate().isBefore(conflictedEvent.getEndDate())) {
             conflictingEvent = candidate;
             break;
           }

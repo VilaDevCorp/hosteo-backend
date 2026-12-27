@@ -72,6 +72,9 @@ public interface EventRepository extends EntityRepository<Event> {
 
   boolean existsEventByApartmentIdAndState(UUID apartmentId, EventState state);
 
+  boolean existsEventByApartmentIdAndStateAndIdNot(
+      UUID apartmentId, EventState state, UUID excludeEventId);
+
   Optional<Event> findFirstEventByCreatedByUsernameAndApartmentIdAndStateOrderByEndDateDesc(
       @Param("username") String username,
       @Param("apartmentId") UUID apartmentId,
@@ -97,7 +100,7 @@ public interface EventRepository extends EntityRepository<Event> {
   @Query(
       value =
           "SELECT * FROM events b WHERE b.created_by = :userId AND b.apartment_id = :apartmentId AND b.start_date > :dateParam AND "
-              + "(:state IS NULL OR b.state=:state) ORDER BY b.end_date ASC LIMIT 1",
+              + "(:state IS NULL OR b.state=:state) ORDER BY b.start_date ASC, b.end_date ASC LIMIT 1",
       nativeQuery = true)
   Optional<Event> findFirstEventAfterDateWithState(
       @Param("userId") UUID userId,
