@@ -355,28 +355,17 @@ public class WorkflowService {
     return dto.getUncompletedAssignments() != null && !dto.getUncompletedAssignments().isEmpty();
   }
 
-  private record ScheduleInterval(
-      UUID id,
-      boolean isEvent,
-      Instant startDate,
-      Instant endDate,
-      boolean finished,
-      Event event,
-      Assignment assignment) {}
-
-  private record TimelinePoint(Instant time, boolean isStart, ScheduleInterval item) {}
+  private record TimelinePoint(Instant time, boolean isStart, Event event) {}
 
   /**
    * Computes all active scheduling conflicts across visible apartments for the authenticated user:
    *
    * <ul>
-   *   <li>{@link ConflictType#OVERLAPPING}: groups of events and/or assignments on the same
-   *       apartment that all overlap each other at the same time (excluding groups where every item
-   *       is finished, and excluding pending assignments already reported as {@code
-   *       NO_SOON_ENOUGH_CLEANING}).
-   *   <li>{@link ConflictType#NO_SOON_ENOUGH_CLEANING}: consecutive non-overlapping events where
-   *       the upcoming event is {@code PENDING} and the earlier event has {@code PENDING}
-   *       assignments ending after the upcoming event starts.
+   *   <li>{@link ConflictType#OVERLAPPING}: groups of events on the same apartment that all overlap
+   *       each other at the same time (excluding groups where every event is finished).
+   *   <li>{@link ConflictType#NO_SOON_ENOUGH_CLEANING}: events that have {@code PENDING}
+   *       assignments starting before the event ends (e.g. checkout was extended) or ending after
+   *       the next {@code PENDING} event starts.
    * </ul>
    *
    * <p>{@code OVERLAPPING} conflicts appear first, followed by {@code NO_SOON_ENOUGH_CLEANING}.
@@ -392,13 +381,12 @@ public class WorkflowService {
     }
 
     List<Event> allEvents = eventRepository.findConflictCandidateEvents(username, minActiveStart);
-    List<Assignment> allAssignments =
-        assignmentRepository.findConflictCandidateAssignments(username, minActiveStart);
+    List<Assignment> pendingAssignments =
+        assignmentRepository.findPendingByVisibleApartments(username);
 
-    // We create the maps for faster lookup of the elements
+    // Group events by apartment and pending assignments by eventId for fast lookup
     Map<UUID, Apartment> apartmentsById = new LinkedHashMap<>();
     Map<UUID, List<Event>> eventsByApartment = new HashMap<>();
-    Map<UUID, List<Assignment>> assignmentsByApartment = new HashMap<>();
     Map<UUID, List<Assignment>> assignmentsByEventId = new HashMap<>();
 
     for (Event event : allEvents) {
@@ -410,16 +398,7 @@ public class WorkflowService {
       eventsByApartment.computeIfAbsent(apartment.getId(), ignored -> new ArrayList<>()).add(event);
     }
 
-    for (Assignment assignment : allAssignments) {
-      Apartment apartment =
-          assignment.getTask() != null ? assignment.getTask().getApartment() : null;
-      if (apartment == null) {
-        continue;
-      }
-      apartmentsById.putIfAbsent(apartment.getId(), apartment);
-      assignmentsByApartment
-          .computeIfAbsent(apartment.getId(), ignored -> new ArrayList<>())
-          .add(assignment);
+    for (Assignment assignment : pendingAssignments) {
       if (assignment.getEvent() != null) {
         assignmentsByEventId
             .computeIfAbsent(assignment.getEvent().getId(), ignored -> new ArrayList<>())
@@ -437,19 +416,41 @@ public class WorkflowService {
 
       List<Event> apartmentEvents =
           eventsByApartment.getOrDefault(apartmentId, Collections.emptyList());
-      List<Assignment> apartmentAssignments =
-          assignmentsByApartment.getOrDefault(apartmentId, Collections.emptyList());
 
-      // 1. Detect NO_SOON_ENOUGH_CLEANING conflicts first so we avoid
-      // double-reporting their
-      // late pending assignments as OVERLAPPING conflicts.
-      Set<UUID> rescheduleAssignmentIds = new HashSet<>();
+      // 1. Detect OVERLAPPING event conflicts by walking the timeline and snapshotting each group
+      // of events that are simultaneously active.
+      List<List<Event>> overlapGroups = findOverlappingGroups(apartmentEvents);
+      for (List<Event> overlapGroup : overlapGroups) {
+        // Ignore the overlap group if all events are finished (history, we dont care)
+        if (overlapGroup.stream().allMatch(e -> e.getState().isFinished())) {
+          continue;
+        }
 
+        List<EventDto> overlappedEvents = overlapGroup.stream().map(EventDto::new).toList();
+
+        String rawKey =
+            ConflictType.OVERLAPPING.name()
+                + ":"
+                + apartmentId
+                + ":"
+                + overlapGroup.stream()
+                    .map(e -> e.getId().toString())
+                    .collect(Collectors.joining(","));
+
+        ConflictDto conflict = new ConflictDto();
+        conflict.setId(UUID.nameUUIDFromBytes(rawKey.getBytes(StandardCharsets.UTF_8)).toString());
+        conflict.setType(ConflictType.OVERLAPPING);
+        conflict.setApartment(apartmentDto);
+        conflict.setOverlappedEvents(overlappedEvents);
+        overlappingConflicts.add(conflict);
+      }
+
+      // 2. Detect NO_SOON_ENOUGH_CLEANING conflicts (pending assignments starting before their
+      // event ends, or ending after the next PENDING event starts).
       for (int i = 0; i < apartmentEvents.size(); i++) {
         Event conflictedEvent = apartmentEvents.get(i);
 
-        // Find the earliest subsequent event with a strictly positive gap after
-        // conflictedEvent
+        // Find the earliest subsequent event with a strictly positive gap after conflictedEvent
         Event conflictingEvent = null;
         for (int j = i + 1; j < apartmentEvents.size(); j++) {
           Event candidate = apartmentEvents.get(j);
@@ -459,19 +460,25 @@ public class WorkflowService {
           }
         }
 
-        if (conflictingEvent == null || !conflictingEvent.getState().isPending()) {
+        // If a subsequent event has already started or finished, this event's assignments are
+        // locked and can no longer be rescheduled.
+        if (conflictingEvent != null && !conflictingEvent.getState().isPending()) {
           continue;
         }
 
-        Instant nextStart = conflictingEvent.getStartDate();
-        List<Assignment> lateAssignments =
+        Instant eventEnd = conflictedEvent.getEndDate();
+        Instant nextStart = conflictingEvent != null ? conflictingEvent.getStartDate() : null;
+        List<Assignment> assignmentsToReschedule =
             assignmentsByEventId
                 .getOrDefault(conflictedEvent.getId(), Collections.emptyList())
                 .stream()
-                .filter(a -> a.getState().isPending() && a.getEndDate().isAfter(nextStart))
+                .filter(
+                    a ->
+                        a.getStartDate().isBefore(eventEnd)
+                            || (nextStart != null && a.getEndDate().isAfter(nextStart)))
                 .toList();
 
-        if (!lateAssignments.isEmpty()) {
+        if (!assignmentsToReschedule.isEmpty()) {
           ConflictDto conflict = new ConflictDto();
           String rawKey =
               ConflictType.NO_SOON_ENOUGH_CLEANING.name()
@@ -480,90 +487,18 @@ public class WorkflowService {
                   + ":"
                   + conflictedEvent.getId()
                   + ":"
-                  + conflictingEvent.getId();
+                  + (conflictingEvent != null ? conflictingEvent.getId() : "NONE");
           conflict.setId(
               UUID.nameUUIDFromBytes(rawKey.getBytes(StandardCharsets.UTF_8)).toString());
           conflict.setType(ConflictType.NO_SOON_ENOUGH_CLEANING);
           conflict.setApartment(apartmentDto);
           conflict.setConflictedEvent(new EventDto(conflictedEvent));
-          conflict.setConflictingEvent(new EventDto(conflictingEvent));
+          conflict.setConflictingEvent(
+              conflictingEvent != null ? new EventDto(conflictingEvent) : null);
           conflict.setAssignmentsToReschedule(
-              lateAssignments.stream().map(AssignmentDto::new).toList());
+              assignmentsToReschedule.stream().map(AssignmentDto::new).toList());
           cleaningConflicts.add(conflict);
-
-          for (Assignment late : lateAssignments) {
-            rescheduleAssignmentIds.add(late.getId());
-          }
         }
-      }
-
-      // 2. Detect OVERLAPPING conflicts by walking the timeline and snapshotting each
-      // group of
-      // items that are simultaneously active.
-      List<ScheduleInterval> intervals = new ArrayList<>();
-      for (Event event : apartmentEvents) {
-        intervals.add(
-            new ScheduleInterval(
-                event.getId(),
-                true,
-                event.getStartDate(),
-                event.getEndDate(),
-                event.getState().isFinished(),
-                event,
-                null));
-      }
-      for (Assignment assignment : apartmentAssignments) {
-        if (rescheduleAssignmentIds.contains(assignment.getId())) {
-          continue;
-        }
-        intervals.add(
-            new ScheduleInterval(
-                assignment.getId(),
-                false,
-                assignment.getStartDate(),
-                assignment.getEndDate(),
-                assignment.getState().isFinished(),
-                null,
-                assignment));
-      }
-
-      List<List<ScheduleInterval>> overlapGroups = findOverlappingGroups(intervals);
-      for (List<ScheduleInterval> overlapGroup : overlapGroups) {
-        // Ignore the overlap group if all items are finished (history, we dont care)
-        if (overlapGroup.stream().allMatch(ScheduleInterval::finished)) {
-          continue;
-        }
-
-        List<EventDto> overlappedEvents =
-            overlapGroup.stream()
-                .filter(ScheduleInterval::isEvent)
-                .map(ScheduleInterval::event)
-                .map(EventDto::new)
-                .toList();
-
-        List<AssignmentDto> overlappedAssignments =
-            overlapGroup.stream()
-                .filter(item -> !item.isEvent())
-                .map(ScheduleInterval::assignment)
-                .map(AssignmentDto::new)
-                .toList();
-
-        String rawKey =
-            ConflictType.OVERLAPPING.name()
-                + ":"
-                + apartmentId
-                + ":"
-                + overlapGroup.stream()
-                    .map(item -> (item.isEvent() ? "E:" : "A:") + item.id())
-                    .collect(Collectors.joining(","));
-
-        ConflictDto conflict = new ConflictDto();
-        conflict.setId(UUID.nameUUIDFromBytes(rawKey.getBytes(StandardCharsets.UTF_8)).toString());
-        conflict.setType(ConflictType.OVERLAPPING);
-        conflict.setApartment(apartmentDto);
-        conflict.setOverlappedEvents(overlappedEvents);
-        conflict.setOverlappedAssignments(overlappedAssignments);
-        overlappingConflicts.add(conflict);
       }
     }
 
@@ -576,7 +511,11 @@ public class WorkflowService {
                         : ""));
 
     cleaningConflicts.sort(
-        Comparator.comparing((ConflictDto c) -> c.getConflictingEvent().getStartDate())
+        Comparator.comparing(
+                (ConflictDto c) ->
+                    c.getConflictingEvent() != null
+                        ? c.getConflictingEvent().getStartDate()
+                        : c.getConflictedEvent().getEndDate())
             .thenComparing(
                 c ->
                     c.getApartment() != null && c.getApartment().getName() != null
@@ -601,63 +540,54 @@ public class WorkflowService {
   }
 
   private Instant earliestConflictStart(ConflictDto conflict) {
-    Instant earliest = Instant.MAX;
-    if (conflict.getOverlappedEvents() != null) {
-      for (EventDto e : conflict.getOverlappedEvents()) {
-        if (e.getStartDate() != null && e.getStartDate().isBefore(earliest)) {
-          earliest = e.getStartDate();
-        }
+    if (conflict.getOverlappedEvents() != null && !conflict.getOverlappedEvents().isEmpty()) {
+      Instant firstStart = conflict.getOverlappedEvents().get(0).getStartDate();
+      if (firstStart != null) {
+        return firstStart;
       }
     }
-    if (conflict.getOverlappedAssignments() != null) {
-      for (AssignmentDto a : conflict.getOverlappedAssignments()) {
-        if (a.getStartDate() != null && a.getStartDate().isBefore(earliest)) {
-          earliest = a.getStartDate();
-        }
-      }
-    }
-    return earliest;
+    return Instant.MAX;
   }
 
   /**
-   * Walks all interval start (true) and end (false) points in chronological order. Whenever the
-   * active set reaches a peak (one or more items just started, and now an item is ending while 2+
-   * items are active), snapshots that active set as a group of mutually overlapping items.
+   * Walks all event start (true) and end (false) points in chronological order. Whenever the active
+   * set reaches a peak (one or more events just started, and now an event is ending while 2+ events
+   * are active), snapshots that active set as a group of mutually overlapping events.
    */
-  private List<List<ScheduleInterval>> findOverlappingGroups(List<ScheduleInterval> intervals) {
-    if (intervals.size() < 2) {
+  private List<List<Event>> findOverlappingGroups(List<Event> events) {
+    if (events.size() < 2) {
       return Collections.emptyList();
     }
 
-    List<TimelinePoint> points = new ArrayList<>(intervals.size() * 2);
-    for (ScheduleInterval item : intervals) {
-      if (item.startDate() == null || item.endDate() == null) {
+    List<TimelinePoint> points = new ArrayList<>(events.size() * 2);
+    for (Event event : events) {
+      if (event.getStartDate() == null || event.getEndDate() == null) {
         continue;
       }
-      points.add(new TimelinePoint(item.startDate(), true, item));
-      points.add(new TimelinePoint(item.endDate(), false, item));
+      points.add(new TimelinePoint(event.getStartDate(), true, event));
+      points.add(new TimelinePoint(event.getEndDate(), false, event));
     }
 
     // At the same timestamp, process ends (false) before starts (true) so back-to-back
-    // intervals like [10:00, 11:00) and [11:00, 12:00) do not count as overlapping.
+    // events like [10:00, 11:00) and [11:00, 12:00) do not count as overlapping.
     points.sort(Comparator.comparing(TimelinePoint::time).thenComparing(TimelinePoint::isStart));
 
-    List<List<ScheduleInterval>> overlapGroups = new ArrayList<>();
-    Set<ScheduleInterval> active = new LinkedHashSet<>();
+    List<List<Event>> overlapGroups = new ArrayList<>();
+    Set<Event> active = new LinkedHashSet<>();
     boolean addedSinceLastRemoval = false;
 
     int i = 0;
     while (i < points.size()) {
       Instant currentTime = points.get(i).time();
-      List<ScheduleInterval> removals = new ArrayList<>();
-      List<ScheduleInterval> additions = new ArrayList<>();
+      List<Event> removals = new ArrayList<>();
+      List<Event> additions = new ArrayList<>();
 
       while (i < points.size() && points.get(i).time().equals(currentTime)) {
         TimelinePoint p = points.get(i);
         if (!p.isStart()) {
-          removals.add(p.item());
+          removals.add(p.event());
         } else {
-          additions.add(p.item());
+          additions.add(p.event());
         }
         i++;
       }

@@ -23,5 +23,4 @@ public class ConflictDto {
 
   // Populated when type == OVERLAPPING
   private List<EventDto> overlappedEvents = new ArrayList<>();
-  private List<AssignmentDto> overlappedAssignments = new ArrayList<>();
 }

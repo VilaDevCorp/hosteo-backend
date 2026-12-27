@@ -108,11 +108,9 @@ public interface AssignmentRepository extends EntityRepository<Assignment> {
           + "WHERE a.createdBy.username = :username "
           + "AND ap.visible = true "
           + "AND t.visible = true "
-          + "AND (a.state = com.viladevcorp.hosteo.model.types.AssignmentState.PENDING "
-          + "  OR a.endDate > :minActiveStart) "
+          + "AND a.state = com.viladevcorp.hosteo.model.types.AssignmentState.PENDING "
           + "ORDER BY ap.id ASC, a.startDate ASC, a.endDate ASC, a.id ASC")
-  List<Assignment> findConflictCandidateAssignments(
-      @Param("username") String username, @Param("minActiveStart") Instant minActiveStart);
+  List<Assignment> findPendingByVisibleApartments(@Param("username") String username);
 
   @Query(
       "SELECT a FROM Assignment a WHERE a.createdBy.username = :username  "
